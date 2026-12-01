@@ -132,6 +132,27 @@
     }
     return v;
   })();
+
+  /* ---------- обезличенный учёт посещений без cookie (страница, канал, устройство) ---------- */
+  (function () {
+    try {
+      var q = new URLSearchParams(location.search);
+      if (q.has('nohit')) { try { localStorage.setItem('fp_nohit', '1'); } catch (e) {} }
+      var off = false; try { off = localStorage.getItem('fp_nohit') === '1'; } catch (e) {}
+      if (off || navigator.webdriver || !FP.booking || q.has('v') || q.has('audit') || /^\/preview/.test(location.pathname)) return;
+      var ref = ''; try { ref = document.referrer ? new URL(document.referrer).hostname.replace(/^www\./, '') : ''; } catch (e) {}
+      var own = ref === location.hostname.replace(/^www\./, '');
+      var isNew = false; try { isNew = !sessionStorage.getItem('fp_vis'); sessionStorage.setItem('fp_vis', '1'); } catch (e) { isNew = !own; }
+      var utm = q.get('utm_source') || q.get('from') || '';
+      var ch = own ? 'Внутренний переход' : utm ? utm
+        : /yandex\.|ya\.ru/.test(ref) ? 'Поиск Яндекс' : /google\./.test(ref) ? 'Поиск Google'
+        : /t\.me|telegram/.test(ref) ? 'Telegram' : /vk\.com|vk\.ru/.test(ref) ? 'ВКонтакте'
+        : ref ? 'Сайт: ' + ref : 'Прямой заход';
+      var dev = /Mobi|Android|iPhone/i.test(navigator.userAgent) ? 'телефон' : 'компьютер';
+      var body = JSON.stringify({ action: 'hit', path: location.pathname, title: document.title.split(' — ')[0].split(' | ')[0].slice(0, 120), channel: ch, campaign: q.get('utm_campaign') || '', isNew: isNew, device: dev });
+      fetch(FP.booking, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body, keepalive: true }).catch(function () {});
+    } catch (e) {}
+  })();
   function logLead(data) {
     if (!FP.booking) return;
     try {

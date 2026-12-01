@@ -37,6 +37,7 @@ function doPost(e) {
   var lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
     var d = JSON.parse(e.postData.contents || '{}');
+    if (d.action === 'hit') { logHit_(d); return json_({ ok: true }); }
     if (d.action === 'lead') { logLead_(d); return json_({ ok: true }); }
     if (d.action !== 'book') return json_({ ok: false, error: 'unknown action' });
     var start = new Date(d.start);
@@ -70,6 +71,21 @@ function doPost(e) {
 
 /* ---------- журнал заявок ---------- */
 function leadsSheet_() { return SpreadsheetApp.openById(CFG.LEADS_SHEET_ID).getSheetByName('Заявки'); }
+/* Обезличенный учёт посещений без cookie: страница, канал, новый визит, устройство. */
+function logHit_(d) {
+  var ss = SpreadsheetApp.openById(CFG.LEADS_SHEET_ID);
+  var sh = ss.getSheetByName('Посещения');
+  if (!sh) {
+    sh = ss.insertSheet('Посещения');
+    sh.appendRow(['Дата и время (МСК)', 'Дата', 'Страница', 'Название', 'Новый визит', 'Канал', 'Кампания (utm)', 'Устройство']);
+    sh.setFrozenRows(1);
+  }
+  var now = new Date();
+  var c = function (v, n) { return String(v || '').replace(/[<>=+@]/g, '').slice(0, n || 120); };
+  sh.appendRow([Utilities.formatDate(now, CFG.CLIENT_TZ, 'yyyy-MM-dd HH:mm'), Utilities.formatDate(now, CFG.CLIENT_TZ, 'yyyy-MM-dd'),
+    c(d.path, 200), c(d.title), d.isNew ? 'да' : '', c(d.channel), c(d.campaign), c(d.device, 20)]);
+}
+
 function logLead_(d) {
   var now = new Date();
   var dow = Number(Utilities.formatDate(now, CFG.CLIENT_TZ, 'u'));          // 1=пн
