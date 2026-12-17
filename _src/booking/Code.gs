@@ -34,16 +34,25 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  if (e && e.parameter && e.parameter.tg) return tgWebhook_(e);
   var lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
     var d = JSON.parse(e.postData.contents || '{}');
     if (d.action === 'hit') { logHit_(d); return json_({ ok: true }); }
-    if (d.action === 'lead') { logLead_(d); return json_({ ok: true }); }
+    if (d.action === 'lead') { var id = logLead_(d); return json_({ ok: true, id: id, bot: tgBotName_() }); }
     if (d.action !== 'book') return json_({ ok: false, error: 'unknown action' });
+    return json_(bookSlot_(d));
+  } catch (err) {
+    return json_({ ok: false, error: String(err) });
+  } finally { lock.releaseLock(); }
+}
+
+/* Создаёт встречу в календаре. Возвращает {ok, when, zoom} или {ok:false, error, days}. */
+function bookSlot_(d) {
     var start = new Date(d.start);
-    if (isNaN(start) || !d.name || !d.phone) return json_({ ok: false, error: 'bad request' });
+    if (isNaN(start) || !d.name || !d.phone) return { ok: false, error: 'bad request' };
     var end = new Date(start.getTime() + CFG.DURATION_MIN * 60000);
-    if (!isFree_(start, end)) return json_({ ok: false, error: 'busy', days: findSlots_() });
+    if (!isFree_(start, end)) return { ok: false, error: 'busy', days: findSlots_() };
     var desc = [
       'Клиент: ' + clean_(d.name), 'Телефон: ' + clean_(d.phone),
       d.email ? 'E-mail: ' + clean_(d.email) : '',
@@ -63,10 +72,7 @@ function doPost(e) {
     MailApp.sendEmail(CFG.NOTIFY_EMAIL || Session.getEffectiveUser().getEmail(),
       'Новая запись на консультацию: ' + clean_(d.name) + ', ' + when, desc + '\n\nВремя: ' + when);
     try { markBooked_(d.phone, Utilities.formatDate(start, CFG.CLIENT_TZ, 'dd.MM.yyyy HH:mm')); } catch (x) {}
-    return json_({ ok: true, when: Utilities.formatDate(start, CFG.CLIENT_TZ, 'dd.MM HH:mm'), zoom: !!CFG.ZOOM_LINK });
-  } catch (err) {
-    return json_({ ok: false, error: String(err) });
-  } finally { lock.releaseLock(); }
+    return { ok: true, when: Utilities.formatDate(start, CFG.CLIENT_TZ, 'dd.MM HH:mm'), zoom: !!CFG.ZOOM_LINK };
 }
 
 /* ---------- журнал заявок ---------- */
@@ -93,15 +99,18 @@ function logLead_(d) {
   var t = String(d.team_size || '');
   var target = !t ? 'не указан' : (/^(до 5M|5-20M|20-50M)$/.test(t) ? 'да' : 'нет');
   var src = d.src || {};
+  var id = Utilities.getUuid().replace(/-/g, '').slice(0, 12);
   leadsSheet_().appendRow([
     Utilities.formatDate(now, CFG.CLIENT_TZ, 'dd.MM.yyyy HH:mm'), Utilities.formatDate(monday, CFG.CLIENT_TZ, 'yyyy-MM-dd'),
     clean_(d.name || ''), "'" + clean_(d.phone || ''), clean_(d.source || ''), clean_(d.tariff || ''), clean_(d.niche || ''),
     clean_(t), target, clean_(d.tasks || ''), clean_(d.page || ''),
-    clean_(src.channel || ''), clean_(src.m || ''), clean_(src.c || ''), clean_(src.land || ''), clean_(src.ref || ''), 'нет', ''
+    clean_(src.channel || ''), clean_(src.m || ''), clean_(src.c || ''), clean_(src.land || ''), clean_(src.ref || ''), 'нет', '',
+    id, '', '', '', ''
   ]);
   try { notifyLead_(d, now, t, target, src); } catch (x) { Logger.log('notify: ' + x); }
+  return id;
 }
-/* Мгновенное уведомление о новой заявке: письмо владельцу. */
+/* Мгновенное уведомление о новой заявке: письмо владельцу и сообщение в Telegram-группу. */
 function notifyLead_(d, now, t, target, src) {
   var FORMS = { contact: 'форма обратной связи на главной', service: 'заявка на услугу (всплывающее окно)', zapis: 'страница записи', quiz: 'квиз' };
   var lines = [
@@ -122,7 +131,8 @@ function notifyLead_(d, now, t, target, src) {
   var text = lines.join('\n');
   MailApp.sendEmail(CFG.NOTIFY_EMAIL || Session.getEffectiveUser().getEmail(),
     'Новая заявка с сайта: ' + clean_(d.name || '') + ', ' + clean_(d.phone || ''), text);
-  // Telegram: подключается отдельно (нужен бот и разрешение на внешние запросы), см. НАСТРОЙКА.md
+  var grp = tgProp_('TG_CHAT_ID');
+  if (grp) tgSend_(grp, text);
 }
 function markBooked_(phone, when) {
   var sh = leadsSheet_(), n = sh.getLastRow(); if (n < 2) return;
@@ -218,3 +228,242 @@ function testCalendars() {
   });
 }
 function testSlots() { Logger.log(JSON.stringify(findSlots_(), null, 2)); }
+
+/* ================= Telegram-бот @finproekt1_bot =================
+ * Свойства скрипта (Настройки проекта → Свойства скрипта):
+ *   TG_BOT_TOKEN — ключ бота от @BotFather (вносит владелец, в код не попадает);
+ *   TG_CHAT_ID   — группа для уведомлений о заявках (заполняет tgSetup);
+ *   TG_SECRET    — секрет адреса вебхука (создаёт tgSetup);
+ *   TG_BOT_NAME  — имя бота (заполняет tgSetup).
+ * Первый запуск: в редакторе выполнить tgSetup и разрешить доступ.
+ * Колонки листа «Заявки»: Q записался, R время встречи, S ID заявки, T Telegram chat, U бот: статус, V бот: шаг, W бот: следующее.
+ */
+var TG = {
+  GROUP_ID: '-5525321662',          // группа «Финпроект-1 — отчёт по сайту»
+  SITE: 'https://finproekt-1.ru',
+  WEBAPP: 'https://script.google.com/macros/s/AKfycbzNCECoFdxcg8TsTstI8-85IesNMw7yaIMIgB6l7BZ1P_aEgFSJqgjikNFoo_eWpnxecg/exec',
+  STEPS: [3, 24, 72, 168],          // часы от «Старт» для догоняющих сообщений
+  DAY_FROM: 10, DAY_TO: 20          // догоняющие сообщения отправляются только в это время по Москве
+};
+var TG_COL = { BOOKED: 17, WHEN: 18, ID: 19, CHAT: 20, STATUS: 21, STEP: 22, NEXT: 23 };
+
+var TG_TEXT = {
+  welcome: '{name}, здравствуйте! Это ФинПроект-1, заявку получили.\n\n' +
+    'Дальше с вами свяжется специалист, чтобы договориться о бесплатной консультации. Это 30 минут в Zoom: посмотрим, как у вас сейчас устроены цифры и с чего начать.\n\n' +
+    'Можно не ждать звонка и выбрать удобное время прямо здесь, бот покажет свободные окна.\n\n' +
+    'Отписаться от сообщений можно командой /stop',
+  welcome_anon: 'Здравствуйте! Это ФинПроект-1: финансовый директор и управленческий учёт для малого и среднего бизнеса.\n\n' +
+    'Можно выбрать удобное время бесплатной консультации прямо здесь. Это 30 минут в Zoom: посмотрим, как у вас сейчас устроены цифры и с чего начать.\n\n' +
+    'Отписаться от сообщений можно командой /stop',
+  booked: '{name}, здравствуйте! Заявку получили, консультация записана: {when}. Встреча пройдёт в Zoom, 30 минут.\n\n' +
+    'Чтобы поговорить по делу, держите под рукой:\n' +
+    '• примерный оборот в месяц;\n' +
+    '• какие отчёты уже есть: ДДС, ОПиУ, таблица в Excel или пока ничего;\n' +
+    '• где ведёте учёт: 1С, Google Таблицы, что-то другое;\n' +
+    '• что сейчас беспокоит больше всего.\n\n' +
+    'Точные цифры не нужны, хватит примерных.\n\n' +
+    'Отписаться от сообщений можно командой /stop',
+  f0: '{name}, пока не созвонились, одна мысль.\n\n' +
+    'Оборот растёт, а денег на счёте больше не становится. Знакомо? Обычно деньги застревают в запасах, долгах покупателей, авансах поставщикам или уходят на кредиты, которые в отчёте о прибыли не видны.\n\n' +
+    'Семь таких причин разобрали в статье «Почему оборот не равен прибыли».\n\n' +
+    'Если узнали себя, на бесплатной консультации посмотрим, где это происходит у вас.',
+  f1: '{name}, три вопроса для самопроверки:\n\n' +
+    '1. Сколько чистой прибыли бизнес принёс в прошлом месяце? Не выручки, а прибыли.\n' +
+    '2. Хватит ли денег на зарплаты и налоги, если продажи месяц будут ниже обычного?\n' +
+    '3. Какое направление зарабатывает больше всего, а какое съедает деньги?\n\n' +
+    'Если где-то ответ «примерно» или «надо спросить бухгалтера», пройдите тест на 2 минуты. Он покажет слабые места в учёте, а разобрать их можно на консультации.',
+  f2: '{name}, многие думают, что порядок в финансах начинается с большого финотдела. Чаще проще начать с аудита.\n\n' +
+    'За 2 недели мы разбираем, как в бизнесе собираются цифры: откуда берутся, где теряются, кто за них отвечает. И по запросу собираем один ключевой отчёт: ДДС, ОПиУ или управленческий баланс. Какой нужен вам, решаем на бесплатной консультации.\n\n' +
+    'Стоимость аудита 50 000 ₽. Работаем в Google Таблицах, в 1С или в нашем софте.',
+  f3: '{name}, это последнее сообщение, дальше не будем беспокоить.\n\n' +
+    'Если сейчас вопрос с финансами неактуален, всё в порядке. Статьи о деньгах в бизнесе собраны в базе знаний, загляните, когда будет время.\n\n' +
+    'А если решите навести порядок в цифрах, запишитесь на бесплатную консультацию кнопкой ниже или на сайте. 30 минут в Zoom, ни к чему не обязывает.',
+  stop: 'Готово, больше не будем присылать сообщения.\n\nЕсли понадобится помощь с финансами, напишите сюда или запишитесь на консультацию на сайте.',
+  reply: '{name}, спасибо, сообщение получили и передали специалисту. Ответим в рабочее время.\n\nЕсли удобнее, выберите время консультации сразу.',
+  slots: 'Выберите удобное время (по Москве). Консультация бесплатная, 30 минут в Zoom.',
+  noslots: 'Свободных окон на ближайшие дни нет. Специалист свяжется с вами и предложит время. Или запишитесь на сайте.',
+  busy: 'Это время только что заняли. Вот свободные окна:',
+  needphone: 'Чтобы записать вас, нужен номер телефона. Оставьте заявку на сайте, это займёт минуту.'
+};
+function tgKb_(key) {
+  var pick = [{ text: 'Выбрать время', callback_data: 'slots' }];
+  var u = function (t, path) { return [{ text: t, url: TG.SITE + path }]; };
+  var K = {
+    welcome: [pick, u('Тест за 2 минуты', '/diagnostika/')],
+    welcome_anon: [pick, u('Тест за 2 минуты', '/diagnostika/')],
+    booked: null,
+    f0: [u('Читать статью', '/blog/pochemu-oborot-ne-raven-pribyli-7-prichin-kassovyh-razryvov/'), pick],
+    f1: [u('Пройти тест', '/diagnostika/'), pick],
+    f2: [u('Подробнее об аудите', '/audit/'), u('Кейсы', '/cases/'), pick],
+    f3: [pick, u('База знаний', '/baza-znanij/'), u('Записаться на сайте', '/zapis/')],
+    stop: [u('Записаться на сайте', '/zapis/')],
+    reply: [pick],
+    noslots: [u('Записаться на сайте', '/zapis/')],
+    needphone: [u('Оставить заявку', '/#contact')]
+  };
+  return K[key] ? { inline_keyboard: K[key] } : null;
+}
+
+/* ---------- служебное ---------- */
+function tgProp_(k) { return PropertiesService.getScriptProperties().getProperty(k); }
+function tgBotName_() { return tgProp_('TG_BOT_NAME') || ''; }
+function tgApi_(method, payload) {
+  var tok = tgProp_('TG_BOT_TOKEN'); if (!tok) return null;
+  var r = UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/' + method,
+    { method: 'post', contentType: 'application/json', payload: JSON.stringify(payload || {}), muteHttpExceptions: true });
+  try { return JSON.parse(r.getContentText()); } catch (x) { return null; }
+}
+function tgSend_(chat, text, kb) {
+  var p = { chat_id: chat, text: text, disable_web_page_preview: true };
+  if (kb) p.reply_markup = kb;
+  return tgApi_('sendMessage', p);
+}
+function tgFill_(key, name, when) {
+  return TG_TEXT[key].replace(/\{name\}/g, name || 'Здравствуйте').replace(/\{when\}/g, when || '');
+}
+function tgSendKey_(chat, key, name, when) { return tgSend_(chat, tgFill_(key, name, when), tgKb_(key)); }
+
+/* Строка заявки: по ID (колонка S) или по chat (колонка T). Возвращает {row, v} или null. */
+function tgFindLead_(col, value) {
+  var sh = leadsSheet_(), n = sh.getLastRow(); if (n < 2 || !value) return null;
+  var vals = sh.getRange(2, 1, n - 1, TG_COL.NEXT).getValues();
+  for (var i = vals.length - 1; i >= 0; i--) if (String(vals[i][col - 1]) === String(value)) return { row: i + 2, v: vals[i] };
+  return null;
+}
+function tgSet_(row, col, value) { leadsSheet_().getRange(row, col).setValue(value); }
+function tgFirstName_(v) { return String(v[2] || '').trim().split(/\s+/)[0]; }
+
+/* Время следующего догоняющего сообщения: от «Старт» + часы, сдвиг в дневное окно по Москве. */
+function tgNextTime_(startMs, step) {
+  if (step >= TG.STEPS.length) return '';
+  var t = new Date(startMs + TG.STEPS[step] * 3600000);
+  var h = Number(Utilities.formatDate(t, CFG.CLIENT_TZ, 'H'));
+  if (h < TG.DAY_FROM) t = new Date(t.getTime() + (TG.DAY_FROM - h) * 3600000);
+  else if (h >= TG.DAY_TO) t = new Date(t.getTime() + (24 - h + TG.DAY_FROM) * 3600000);
+  return Utilities.formatDate(t, CFG.CLIENT_TZ, "yyyy-MM-dd'T'HH:mm:ssXXX");
+}
+
+/* ---------- вебхук ---------- */
+function tgWebhook_(e) {
+  try {
+    if (e.parameter.tg !== tgProp_('TG_SECRET')) return ContentService.createTextOutput('no');
+    var u = JSON.parse(e.postData.contents || '{}');
+    var cache = CacheService.getScriptCache(), key = 'u' + u.update_id;
+    if (cache.get(key)) return ContentService.createTextOutput('ok');
+    cache.put(key, '1', 21600);
+    var lock = LockService.getScriptLock(); lock.waitLock(20000);
+    try { tgHandle_(u); } finally { lock.releaseLock(); }
+  } catch (err) { Logger.log('tg: ' + err); }
+  return ContentService.createTextOutput('ok');
+}
+
+function tgHandle_(u) {
+  if (u.callback_query) return tgCallback_(u.callback_query);
+  var m = u.message; if (!m || !m.chat || m.chat.type !== 'private') return;
+  var chat = String(m.chat.id), text = String(m.text || '').trim();
+  if (/^\/start/.test(text)) {
+    var id = (text.split(/\s+/)[1] || '').replace(/[^A-Za-z0-9_-]/g, '');
+    var lead = id ? tgFindLead_(TG_COL.ID, id) : null;
+    if (!lead) return tgSendKey_(chat, 'welcome_anon');
+    var nm = tgFirstName_(lead.v);
+    tgSet_(lead.row, TG_COL.CHAT, chat);
+    if (String(lead.v[TG_COL.BOOKED - 1]) === 'да') {
+      tgSet_(lead.row, TG_COL.STATUS, 'записан');
+      return tgSendKey_(chat, 'booked', nm, String(lead.v[TG_COL.WHEN - 1]) + ' МСК');
+    }
+    tgSendKey_(chat, 'welcome', nm);
+    tgSet_(lead.row, TG_COL.STATUS, 'серия');
+    tgSet_(lead.row, TG_COL.STEP, 0);
+    tgSet_(lead.row, TG_COL.NEXT, tgNextTime_(Date.now(), 0));
+    return;
+  }
+  var lead2 = tgFindLead_(TG_COL.CHAT, chat);
+  if (/^\/stop/.test(text)) {
+    if (lead2) tgSet_(lead2.row, TG_COL.STATUS, 'отписался');
+    return tgSendKey_(chat, 'stop');
+  }
+  var who = lead2 ? (lead2.v[2] + ', ' + String(lead2.v[3]).replace(/^'/, '')) : ((m.from && (m.from.first_name || '')) + (m.from && m.from.username ? ' @' + m.from.username : ''));
+  var grp = tgProp_('TG_CHAT_ID');
+  if (grp) tgSend_(grp, 'Сообщение в боте от ' + who + ':\n\n' + text.slice(0, 3000));
+  tgSendKey_(chat, 'reply', lead2 ? tgFirstName_(lead2.v) : '');
+}
+
+function tgCallback_(q) {
+  var chat = String(q.message.chat.id), data = String(q.data || '');
+  tgApi_('answerCallbackQuery', { callback_query_id: q.id });
+  if (data === 'slots') return tgShowSlots_(chat, TG_TEXT.slots);
+  if (data.indexOf('b:') === 0) {
+    var lead = tgFindLead_(TG_COL.CHAT, chat);
+    if (!lead) return tgSendKey_(chat, 'needphone');
+    var start = new Date(Number(data.slice(2)) * 1000);
+    var r = bookSlot_({ start: start.toISOString(), name: String(lead.v[2]), phone: String(lead.v[3]).replace(/^'/, ''),
+      niche: String(lead.v[6] || ''), turnover: String(lead.v[7] || ''), source: 'telegram-бот' });
+    if (!r.ok && r.error === 'busy') return tgShowSlots_(chat, TG_TEXT.busy);
+    if (!r.ok) return tgSendKey_(chat, 'noslots');
+    tgSet_(lead.row, TG_COL.STATUS, 'записан');
+    tgSet_(lead.row, TG_COL.NEXT, '');
+    var when = Utilities.formatDate(start, CFG.CLIENT_TZ, 'dd.MM.yyyy HH:mm') + ' МСК';
+    tgSendKey_(chat, 'booked', tgFirstName_(lead.v), when);
+    var grp = tgProp_('TG_CHAT_ID');
+    if (grp) tgSend_(grp, 'Запись через бота: ' + lead.v[2] + ', ' + String(lead.v[3]).replace(/^'/, '') + ', ' + when);
+  }
+}
+function tgShowSlots_(chat, title) {
+  var days = findSlots_(), rows = [];
+  days.forEach(function (d) {
+    rows.push(d.slots.map(function (s) {
+      var dw = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'][Number(Utilities.formatDate(new Date(s.start), CFG.CLIENT_TZ, 'u')) % 7];
+      return { text: dw + ' ' + d.date.slice(8) + '.' + d.date.slice(5, 7) + ' ' + s.time,
+               callback_data: 'b:' + Math.round(new Date(s.start).getTime() / 1000) };
+    }));
+  });
+  if (!rows.length) return tgSendKey_(chat, 'noslots');
+  rows.push([{ text: 'Другое время: на сайте', url: TG.SITE + '/zapis/' }]);
+  tgSend_(chat, title, { inline_keyboard: rows });
+}
+
+/* ---------- догоняющая серия (триггер раз в 15 минут) ---------- */
+function tgFollowups() {
+  var lock = LockService.getScriptLock(); if (!lock.tryLock(10000)) return;
+  try {
+    var sh = leadsSheet_(), n = sh.getLastRow(); if (n < 2) return;
+    var vals = sh.getRange(2, 1, n - 1, TG_COL.NEXT).getValues(), now = Date.now();
+    for (var i = 0; i < vals.length; i++) {
+      var v = vals[i], row = i + 2;
+      if (v[TG_COL.STATUS - 1] !== 'серия' || !v[TG_COL.CHAT - 1] || !v[TG_COL.NEXT - 1]) continue;
+      if (String(v[TG_COL.BOOKED - 1]) === 'да') { sh.getRange(row, TG_COL.STATUS).setValue('записан'); continue; }
+      var due = new Date(v[TG_COL.NEXT - 1]).getTime(); if (isNaN(due) || due > now) continue;
+      var step = Number(v[TG_COL.STEP - 1] || 0);
+      var r = tgSendKey_(String(v[TG_COL.CHAT - 1]), 'f' + step, tgFirstName_(v));
+      if (r && r.ok === false && r.error_code === 403) { sh.getRange(row, TG_COL.STATUS).setValue('заблокировал бота'); continue; }
+      var next = tgNextTime_(due - TG.STEPS[step] * 3600000, step + 1);
+      sh.getRange(row, TG_COL.STEP, 1, 2).setValues([[step + 1, next]]);
+      if (!next) sh.getRange(row, TG_COL.STATUS).setValue('серия завершена');
+    }
+  } finally { lock.releaseLock(); }
+}
+
+/* ---------- настройка: выполнить один раз из редактора ---------- */
+function tgSetup() {
+  var P = PropertiesService.getScriptProperties();
+  if (!P.getProperty('TG_BOT_TOKEN')) throw new Error('Нет свойства TG_BOT_TOKEN');
+  if (!P.getProperty('TG_SECRET')) P.setProperty('TG_SECRET', Utilities.getUuid().replace(/-/g, ''));
+  P.setProperty('TG_CHAT_ID', TG.GROUP_ID);
+  var me = tgApi_('getMe', {});
+  if (!me || !me.ok) throw new Error('Ключ бота не принят Telegram');
+  P.setProperty('TG_BOT_NAME', me.result.username);
+  var url = TG.WEBAPP;
+  var wh = tgApi_('setWebhook', { url: url + '?tg=' + P.getProperty('TG_SECRET'), allowed_updates: ['message', 'callback_query'], drop_pending_updates: true });
+  tgApi_('setMyCommands', { commands: [{ command: 'start', description: 'Начать' }, { command: 'stop', description: 'Отписаться от сообщений' }] });
+  var sh = leadsSheet_();
+  sh.getRange(1, TG_COL.ID, 1, 5).setValues([['ID заявки', 'Telegram (chat)', 'Бот: статус', 'Бот: шаг серии', 'Бот: следующее сообщение']]);
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'tgFollowups') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('tgFollowups').timeBased().everyMinutes(15).create();
+  Logger.log('Бот: @' + me.result.username + '; вебхук: ' + JSON.stringify(wh && { ok: wh.ok, description: wh.description }));
+}
+/* Проверка вебхука: выполнить из редактора, смотреть журнал. */
+function tgCheck() {
+  var i = tgApi_('getWebhookInfo', {});
+  if (i && i.result) delete i.result.url;
+  Logger.log(JSON.stringify(i));
+}
