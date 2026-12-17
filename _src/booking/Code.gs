@@ -122,7 +122,7 @@ function notifyLead_(d, now, t, target, src) {
   var text = lines.join('\n');
   MailApp.sendEmail(CFG.NOTIFY_EMAIL || Session.getEffectiveUser().getEmail(),
     'Новая заявка с сайта: ' + clean_(d.name || '') + ', ' + clean_(d.phone || ''), text);
-  // Telegram: подключается отдельно (нужен бот и разрешение UrlFetchApp), см. НАСТРОЙКА.md
+  // Telegram: подключается отдельно (нужен бот и разрешение на внешние запросы), см. НАСТРОЙКА.md
 }
 function markBooked_(phone, when) {
   var sh = leadsSheet_(), n = sh.getLastRow(); if (n < 2) return;
