@@ -153,21 +153,14 @@
       fetch(FP.booking, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body, keepalive: true }).catch(function () {});
     } catch (e) {}
   })();
-  function logLead(data) {
-    if (!FP.booking) return;
-    try {
-      var body = JSON.stringify({ action: 'lead', name: data.name, phone: data.phone, source: data.source, tariff: data.tariff || '', niche: data.niche || '', team_size: data.team_size || '', tasks: (data.tasks || []).join('; '), page: location.pathname, src: SRC });
-      fetch(FP.booking, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body, keepalive: true }).catch(function () {});
-    } catch (e) {}
-  }
+  /* Заявка уходит только в наш бэкенд (Google Apps Script): строка в таблице «Заявки» + мгновенное уведомление. */
   function sendLead(data) {
     data.tasks = (data.tasks || []).concat(['Откуда: ' + SRC.channel + (SRC.c ? ' / ' + SRC.c : '') + '; вход: ' + SRC.land + '; заявка: ' + location.pathname]);
-    logLead(data);
-    var h = { apikey: FP.key, Authorization: 'Bearer ' + FP.key, 'Content-Type': 'application/json', Prefer: 'return=minimal' };
-    var row = { name: data.name, phone: data.phone, email: data.email || null, source: data.source, tariff: data.tariff || null, niche: data.niche || null, team_size: data.team_size || null, tasks: data.tasks || null };
-    var p1 = fetch(FP.supabase + '/rest/v1/leads', { method: 'POST', headers: h, body: JSON.stringify(row) });
-    var p2 = fetch(FP.supabase + '/functions/v1/telegram-notify', { method: 'POST', headers: h, body: JSON.stringify(data) }).catch(function () {});
-    return p1.then(function (r) { if (!r.ok) throw new Error('lead ' + r.status); return p2; });
+    if (!FP.booking) return Promise.reject(new Error('no backend'));
+    var body = JSON.stringify({ action: 'lead', name: data.name, phone: data.phone, source: data.source, tariff: data.tariff || '', niche: data.niche || '', team_size: data.team_size || '', tasks: (data.tasks || []).join('; '), page: location.pathname, src: SRC });
+    return fetch(FP.booking, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { if (!j || !j.ok) throw new Error('lead ' + (j && j.error)); });
   }
   $$('[data-lead-form]').forEach(function (f) { bindLeadForm(f); });
   function bindLeadForm(f) {

@@ -99,6 +99,33 @@ function logLead_(d) {
     clean_(t), target, clean_(d.tasks || ''), clean_(d.page || ''),
     clean_(src.channel || ''), clean_(src.m || ''), clean_(src.c || ''), clean_(src.land || ''), clean_(src.ref || ''), 'нет', ''
   ]);
+  try { notifyLead_(d, now, t, target, src); } catch (x) { Logger.log('notify: ' + x); }
+}
+/* Мгновенное уведомление о новой заявке: письмо владельцу и (если задан токен бота) сообщение в Telegram. */
+function notifyLead_(d, now, t, target, src) {
+  var FORMS = { contact: 'форма обратной связи на главной', service: 'заявка на услугу (всплывающее окно)', zapis: 'страница записи', quiz: 'квиз' };
+  var lines = [
+    'Новая заявка с сайта finproekt-1.ru',
+    'Время: ' + Utilities.formatDate(now, CFG.CLIENT_TZ, 'dd.MM.yyyy HH:mm') + ' МСК',
+    'Имя: ' + clean_(d.name || ''),
+    'Телефон: ' + clean_(d.phone || ''),
+    'Форма: ' + (FORMS[d.source] || clean_(d.source || '')),
+    d.tariff ? 'Тариф: ' + clean_(d.tariff) : '',
+    d.niche ? 'Ниша: ' + clean_(d.niche) : '',
+    'Оборот: ' + (t ? clean_(t) : 'не указан') + ' (целевой: ' + target + ')',
+    d.tasks ? 'Детали: ' + clean_(d.tasks) : '',
+    'Источник: ' + clean_(src.channel || 'не определён') + (src.c ? ' / ' + clean_(src.c) : ''),
+    'Страница заявки: ' + clean_(d.page || ''),
+    '',
+    'Все заявки: https://docs.google.com/spreadsheets/d/' + CFG.LEADS_SHEET_ID + '/edit'
+  ].filter(function (s, i, a) { return s !== '' || i === a.length - 2; });
+  var text = lines.join('\n');
+  MailApp.sendEmail(CFG.NOTIFY_EMAIL || Session.getEffectiveUser().getEmail(),
+    'Новая заявка с сайта: ' + clean_(d.name || '') + ', ' + clean_(d.phone || ''), text);
+  var tok = PropertiesService.getScriptProperties().getProperty('TG_BOT_TOKEN');
+  var chat = PropertiesService.getScriptProperties().getProperty('TG_CHAT_ID');
+  if (tok && chat) UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/sendMessage',
+    { method: 'post', payload: { chat_id: chat, text: text, disable_web_page_preview: 'true' }, muteHttpExceptions: true });
 }
 function markBooked_(phone, when) {
   var sh = leadsSheet_(), n = sh.getLastRow(); if (n < 2) return;
