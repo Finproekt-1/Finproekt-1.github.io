@@ -344,17 +344,41 @@ function tgNextTime_(startMs, step) {
 }
 
 /* ---------- вебхук ---------- */
+/* Apps Script отвечает Telegram кодом 302, и Telegram считает доставку неудачной и повторяет её с задержками.
+ * Поэтому после обработки: снимаем вебхук, забираем очередь через getUpdates (это подтверждает обработанные),
+ * и ставим вебхук заново. Повторы отсекаются кэшем по update_id. */
 function tgWebhook_(e) {
   try {
     if (e.parameter.tg !== tgProp_('TG_SECRET')) return ContentService.createTextOutput('no');
     var u = JSON.parse(e.postData.contents || '{}');
-    var cache = CacheService.getScriptCache(), key = 'u' + u.update_id;
-    if (cache.get(key)) return ContentService.createTextOutput('ok');
-    cache.put(key, '1', 21600);
-    var lock = LockService.getScriptLock(); lock.waitLock(20000);
-    try { tgHandle_(u); } finally { lock.releaseLock(); }
-  } catch (err) { Logger.log('tg: ' + err); }
+    var lock = LockService.getScriptLock(); lock.waitLock(25000);
+    try {
+      tgOnce_(u);
+      tgApi_('deleteWebhook', { drop_pending_updates: false });
+      var off = Number(u.update_id) + 1;
+      for (var g = 0; g < 5; g++) {
+        var r = tgApi_('getUpdates', { offset: off, timeout: 0, allowed_updates: ['message', 'callback_query'] });
+        if (!r || !r.ok || !r.result || !r.result.length) break;
+        r.result.forEach(function (x) { tgOnce_(x); off = Number(x.update_id) + 1; });
+      }
+      tgSetWebhook_(false);
+    } finally { lock.releaseLock(); }
+  } catch (err) { Logger.log('tg: ' + err); try { tgSetWebhook_(false); } catch (x) {} }
   return ContentService.createTextOutput('ok');
+}
+function tgOnce_(u) {
+  var cache = CacheService.getScriptCache(), key = 'u' + u.update_id;
+  if (cache.get(key)) return;
+  cache.put(key, '1', 21600);
+  try { tgHandle_(u); } catch (err) { Logger.log('tg handle: ' + err); }
+}
+function tgSetWebhook_(drop) {
+  return tgApi_('setWebhook', { url: TG.WEBAPP + '?tg=' + tgProp_('TG_SECRET'), allowed_updates: ['message', 'callback_query'], drop_pending_updates: !!drop });
+}
+/* Страховка: если вебхук слетел (например, скрипт прервался), ставим заново. */
+function tgEnsureWebhook_() {
+  var i = tgApi_('getWebhookInfo', {});
+  if (i && i.ok && i.result && !i.result.url) tgSetWebhook_(false);
 }
 
 function tgHandle_(u) {
@@ -426,6 +450,7 @@ function tgShowSlots_(chat, title) {
 function tgFollowups() {
   var lock = LockService.getScriptLock(); if (!lock.tryLock(10000)) return;
   try {
+    try { tgEnsureWebhook_(); } catch (x) {}
     var sh = leadsSheet_(), n = sh.getLastRow(); if (n < 2) return;
     var vals = sh.getRange(2, 1, n - 1, TG_COL.NEXT).getValues(), now = Date.now();
     for (var i = 0; i < vals.length; i++) {
@@ -452,8 +477,7 @@ function tgSetup() {
   var me = tgApi_('getMe', {});
   if (!me || !me.ok) throw new Error('Ключ бота не принят Telegram');
   P.setProperty('TG_BOT_NAME', me.result.username);
-  var url = TG.WEBAPP;
-  var wh = tgApi_('setWebhook', { url: url + '?tg=' + P.getProperty('TG_SECRET'), allowed_updates: ['message', 'callback_query'], drop_pending_updates: true });
+  var wh = tgSetWebhook_(true);
   tgApi_('setMyCommands', { commands: [{ command: 'start', description: 'Начать' }, { command: 'stop', description: 'Отписаться от сообщений' }] });
   var sh = leadsSheet_();
   sh.getRange(1, TG_COL.ID, 1, 5).setValues([['ID заявки', 'Telegram (chat)', 'Бот: статус', 'Бот: шаг серии', 'Бот: следующее сообщение']]);
