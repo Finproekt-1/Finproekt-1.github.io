@@ -160,7 +160,18 @@
     var body = JSON.stringify({ action: 'lead', name: data.name, phone: data.phone, source: data.source, tariff: data.tariff || '', niche: data.niche || '', team_size: data.team_size || '', tasks: (data.tasks || []).join('; '), page: location.pathname, src: SRC });
     return fetch(FP.booking, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body })
       .then(function (r) { return r.json(); })
-      .then(function (j) { if (!j || !j.ok) throw new Error('lead ' + (j && j.error)); });
+      .then(function (j) {
+        if (!j || !j.ok) throw new Error('lead ' + (j && j.error));
+        if (j.id && j.bot) data.tg = 'https://t.me/' + j.bot + '?start=' + encodeURIComponent(j.id);
+        return j;
+      });
+  }
+  /* Кнопка «Открыть Telegram» после заявки: бот подтвердит заявку и предложит время. Включается флагом backend.tg_button. */
+  function tgBlock(lead) {
+    if (!FP.tgButton || !lead || !lead.tg) return '';
+    return '<a href="' + esc(lead.tg) + '" target="_blank" rel="noopener" data-tg-open class="flex items-center justify-center gap-2 w-full rounded-md px-4 py-3 text-sm font-semibold text-white" style="background:#229ED9">' +
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M9.8 15.3l-.4 5.4c.6 0 .8-.3 1.1-.5l2.7-2.6 5.6 4.1c1 .6 1.8.3 2-.9l3.7-17.2c.3-1.5-.5-2.1-1.5-1.7L1.3 9.9c-1.5.6-1.4 1.4-.3 1.8l5.6 1.7L19.8 5.2c.6-.4 1.2-.2.7.2"/></svg>Открыть Telegram</a>' +
+      '<p class="text-xs text-muted-foreground text-center">Нажмите «Старт» в боте: там можно сразу выбрать время бесплатной консультации.</p>';
   }
   $$('[data-lead-form]').forEach(function (f) { bindLeadForm(f); });
   function bindLeadForm(f) {
@@ -218,18 +229,19 @@
     body.innerHTML = '<div class="flex flex-col items-center py-10 gap-3"><div class="fp-spin"></div><p class="text-sm text-muted-foreground">Заявка принята. Подбираем свободное время…</p></div>';
     fetchT(FP.booking + '?action=slots', {}, 12000).then(function (r) { return r.json(); })
       .then(function (d) { if (!d.ok || !d.days || !d.days.length) throw 0; renderSlots(body, lead, d.days, ''); goal('book_slots_shown'); })
-      .catch(function () { body.innerHTML = doneHtml(); bindClose(body); });
+      .catch(function () { body.innerHTML = doneHtml() + (tgBlock(lead) ? '<div class="space-y-2 mt-2">' + tgBlock(lead) + '</div>' : ''); bindTg(body); bindClose(body); });
   }
+  function bindTg(body) { $$('[data-tg-open]', body).forEach(function (a) { a.addEventListener('click', function () { goal('tg_open'); }); }); }
   function renderSlots(body, lead, days, note) {
     var h = '<div class="space-y-4"><div class="rounded-lg bg-primary/10 p-3 text-sm"><b class="text-foreground">Заявка принята!</b> <span class="text-muted-foreground">Выберите удобное время для бесплатной консультации — видеовстреча в Zoom, 30 минут.</span></div>' +
-      (note ? '<p class="text-sm text-destructive">' + esc(note) + '</p>' : '');
+      (note ? '<p class="text-sm text-destructive">' + esc(note) + '</p>' : '') + tgBlock(lead);
     days.forEach(function (d) {
       h += '<div><p class="text-sm font-semibold text-foreground mb-2 first-letter:uppercase">' + esc(d.label) + '</p><div class="grid grid-cols-2 gap-2">' +
         d.slots.map(function (s) { return '<button type="button" data-slot="' + esc(s.start) + '" data-label="' + esc(d.label + ', ' + s.time) + '" class="' + optCls + off + ' text-center font-medium">' + esc(s.time) + ' <span class="text-xs">МСК</span></button>'; }).join('') + '</div></div>';
     });
     h += '<input data-bk-email type="email" value="' + esc(lead._email || '') + '" placeholder="E-mail для приглашения (необязательно)" class="flex w-full rounded-md border border-input bg-background px-3 py-2 text-base md:text-sm h-11 placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">' +
       '<p class="text-xs text-muted-foreground text-center">Время указано московское. Не подходит? <button type="button" data-close-q class="text-primary hover:underline">Мы позвоним и подберём другое</button></p></div>';
-    body.innerHTML = h; bindClose(body);
+    body.innerHTML = h; bindTg(body); bindClose(body);
     $$('[data-slot]', body).forEach(function (b) {
       b.addEventListener('click', function () {
         $$('[data-slot]', body).forEach(function (x) { x.disabled = true; });
