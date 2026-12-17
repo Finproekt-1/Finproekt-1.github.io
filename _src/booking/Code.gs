@@ -101,7 +101,7 @@ function logLead_(d) {
   ]);
   try { notifyLead_(d, now, t, target, src); } catch (x) { Logger.log('notify: ' + x); }
 }
-/* Мгновенное уведомление о новой заявке: письмо владельцу и (если задан токен бота) сообщение в Telegram. */
+/* Мгновенное уведомление о новой заявке: письмо владельцу. */
 function notifyLead_(d, now, t, target, src) {
   var FORMS = { contact: 'форма обратной связи на главной', service: 'заявка на услугу (всплывающее окно)', zapis: 'страница записи', quiz: 'квиз' };
   var lines = [
@@ -122,10 +122,7 @@ function notifyLead_(d, now, t, target, src) {
   var text = lines.join('\n');
   MailApp.sendEmail(CFG.NOTIFY_EMAIL || Session.getEffectiveUser().getEmail(),
     'Новая заявка с сайта: ' + clean_(d.name || '') + ', ' + clean_(d.phone || ''), text);
-  var tok = PropertiesService.getScriptProperties().getProperty('TG_BOT_TOKEN');
-  var chat = PropertiesService.getScriptProperties().getProperty('TG_CHAT_ID');
-  if (tok && chat) UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/sendMessage',
-    { method: 'post', payload: { chat_id: chat, text: text, disable_web_page_preview: 'true' }, muteHttpExceptions: true });
+  // Telegram: подключается отдельно (нужен бот и разрешение UrlFetchApp), см. НАСТРОЙКА.md
 }
 function markBooked_(phone, when) {
   var sh = leadsSheet_(), n = sh.getLastRow(); if (n < 2) return;
